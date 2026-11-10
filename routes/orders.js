@@ -331,7 +331,13 @@ const orderLinesKey = lines => (lines || [])
   .sort()
   .join(';');
 const findRecentDuplicateOrder = async (userId, items) => {
-  const wanted = orderLinesKey(items);
+  // Lines without a size get the product's only size, as the order itself will.
+  const validIds = [...new Set((items || []).map(line => String(line.productId)).filter(id => mongoose.Types.ObjectId.isValid(id)))];
+  const sizedProducts = validIds.length ? await Product.find({ _id: { $in: validIds } }).select('type availableSizes').lean() : [];
+  const onlySizeById = new Map(sizedProducts.map(product => [String(product._id), productOptions.typeHasSizes(product.type) && !Sartla.isSartlaType(product.type) ? productOptions.onlySizeOf(product) : '']));
+  const wanted = orderLinesKey((items || []).map(line => (
+    String(line.size ?? '').trim() ? line : { ...line, size: onlySizeById.get(String(line.productId)) || line.size }
+  )));
   const recent = await Order.find({
     userId,
     status: { $ne: 'cancelled' },
@@ -516,6 +522,12 @@ router.post('/', auth, validateOrderData, async (req, res) => {
           }
 
           const productVariants = variantsByProduct.get(productId) || [];
+          // A product with a single size (e.g. "ONE SIZE") needs no choice: an
+          // app that did not send it still gets that size.
+          if (!isSartla && !String(line.size ?? '').trim() && productOptions.typeHasSizes(product.type)) {
+            const onlySize = productOptions.onlySizeOf(product);
+            if (onlySize) line.size = onlySize;
+          }
           // Boucle and pendantif have no size; their stock lives under "One size".
           // Finished sartlas are counted per size and bracelet count ("5.4 x5").
           const baseSizeKey = normalizeStockSize(line.size)

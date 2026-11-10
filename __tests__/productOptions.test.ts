@@ -91,3 +91,15 @@ describe('widths', () => {
     expect(options.stockWidthFor('collier', undefined)).toBe('');
   });
 });
+
+describe('onlySizeOf', () => {
+  const { onlySizeOf } = require('../utils/productOptions');
+  test('returns the single size a product offers', () => {
+    expect(onlySizeOf({ availableSizes: ['ONE SIZE'] })).toBe('ONE SIZE');
+  });
+  test('returns nothing when there are none or several', () => {
+    expect(onlySizeOf({ availableSizes: [] })).toBe('');
+    expect(onlySizeOf({ availableSizes: ['5', '6'] })).toBe('');
+    expect(onlySizeOf(null)).toBe('');
+  });
+});

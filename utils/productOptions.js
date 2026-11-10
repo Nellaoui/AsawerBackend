@@ -65,6 +65,12 @@
     return CLASP_TYPES.filter((c) => wanted.has(c));
   };
 
+  /** The one size a product offers, or '' when it offers none or several. */
+  const onlySizeOf = (product) => {
+    const sizes = cleanList(product && product.availableSizes);
+    return sizes.length === 1 ? sizes[0] : '';
+  };
+
   const presetSizes = (type, presets) => cleanList(presets && presets[presetKey(type)] && presets[presetKey(type)].availableSizes);
 
   /**
@@ -86,7 +92,7 @@
   };
 
   return {
-    PRESET_SIZE_TYPES, NO_SIZE_TYPES, ONE_SIZE, CLASP_TYPES, CLASP_LABELS,
+    onlySizeOf, PRESET_SIZE_TYPES, NO_SIZE_TYPES, ONE_SIZE, CLASP_TYPES, CLASP_LABELS,
     normalizeType, presetKey, typeHasSizes, typeHasWidths, cleanWidth, stockWidthFor, typeHasClasps, usesPresetSizes,
     PRODUCT_FIXED_CLASPS, stockClaspFor, cleanList, cleanClasps, presetSizes, productOptionsFor,
   };
