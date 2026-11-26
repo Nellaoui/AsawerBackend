@@ -24,6 +24,7 @@ const { normalizeStockSize } = require('../utils/stockReference');
 const productOptions = require('../utils/productOptions');
 const Sartla = require('../utils/sartla');
 const { progressForOrders } = require('../utils/customerProgress');
+const { takeChosenMethodStock } = require('../utils/validationStock');
 
 const safelyNotify = async (operation) => {
   try {
@@ -1449,9 +1450,23 @@ const validateOrderCore = async ({ orderId, user, body }) => {
         item.fulfillmentStatus = item.printQuantity > 0 ? 'production' : 'stock_reserved';
       }
 
+      // Wax or Resin is known now: take what the shelf holds of that material
+      // before anything is sent to printing.
+      const fromChosenStock = await takeChosenMethodStock({ order, items: confirmItems, productById, actorId: user.id, session });
+      for (const { item } of fromChosenStock) item.fulfillmentStatus = item.printQuantity > 0 ? 'production' : 'stock_reserved';
+
       fulfillmentCases = await createFulfillmentCases(order, productById, user.id, session, confirmItems, waxEmployeeId);
       const now = new Date();
       if (!validationCase.startedAt) validationCase.startedAt = now;
+      if (fromChosenStock.length) {
+        validationCase.history.push({
+          actorId: user.id,
+          action: 'stock_found_at_validation',
+          fromStatus: 'awaiting_validation',
+          toStatus: 'awaiting_validation',
+          note: `Taken from stock instead of printing: ${fromChosenStock.map(({ serial, item, taken, method }) => `${serial} size ${item.size || '-'} x${taken} (${method})`).join(', ')}`.slice(0, 1000)
+        });
+      }
       if (droppedPrint.length) {
         validationCase.history.push({
           actorId: user.id,

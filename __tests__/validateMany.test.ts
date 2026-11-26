@@ -12,6 +12,7 @@ jest.mock('../utils/pushNotification', () => ({ sendPushToUser: jest.fn(async ()
 const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
+const StockVariant = require('../models/StockVariant');
 const User = require('../models/User');
 const WorkflowCase = require('../models/WorkflowCase');
 const router = require('../routes/orders');
@@ -45,6 +46,7 @@ describe('Customer Service confirms many orders at once', () => {
     jest.spyOn(Order, 'findById').mockImplementation(((id: string) => query(orders[String(id)])) as any);
     jest.spyOn(WorkflowCase, 'findById').mockImplementation(() => query({ status: 'awaiting_validation', assignedTo: 'cs-user', history: [], save: jest.fn() }));
     jest.spyOn(User, 'findById').mockImplementation(() => query({ forcedProductionMethod: null }));
+    jest.spyOn(StockVariant, 'find').mockImplementation(() => query([]));
     jest.spyOn(Product, 'find').mockImplementation(() => query([{ _id: productA, name: 'BRA 1', serialNumber: 'BRA 1' }]));
     jest.spyOn(WorkflowCase, 'create').mockImplementation((async (docs: any[]) => docs.map((doc, index) => ({ ...doc, _id: `case-${index}` }))) as any);
     jest.spyOn(console, 'error').mockImplementation(() => {});

@@ -12,6 +12,7 @@ jest.mock('../utils/pushNotification', () => ({ sendPushToUser: jest.fn(async ()
 const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
+const StockVariant = require('../models/StockVariant');
 const User = require('../models/User');
 const WorkflowCase = require('../models/WorkflowCase');
 const { sendPushToUser } = require('../utils/pushNotification');
@@ -55,6 +56,7 @@ describe('Customer Service drops the printing part of a product', () => {
     jest.spyOn(WorkflowCase, 'findById').mockImplementation(() => query(validationCase));
     jest.spyOn(WorkflowCase, 'findOne').mockImplementation(() => query(null));
     jest.spyOn(User, 'findById').mockImplementation(() => query({ forcedProductionMethod: null }));
+    jest.spyOn(StockVariant, 'find').mockImplementation(() => query([]));
     jest.spyOn(Product, 'find').mockImplementation(() => query([
       { _id: productA, name: 'BRA 1', serialNumber: 'BRA 1' },
       { _id: productB, name: 'BRA 2', serialNumber: 'BRA 2' }
