@@ -16,6 +16,7 @@ const { operationsAuth } = require('../middlewares/auth');
 const { buildCustomerInsights, recommendProducts } = require('../utils/customerInsights');
 const { findTeamAssignee, findReprintAssignee } = require('../utils/workflowAssignment');
 const { stockLinesNeedingPacking } = require('../utils/packingNeeds');
+const { takeStockForPrintCase } = require('../utils/validationStock');
 const { visibleTaskFilter } = require('../utils/workflowVisibility');
 const { assignMachineToCase, findMachine, releaseMachineFromCase } = require('../utils/machineRegistry');
 const { takePickedStockOffShelf } = require('../utils/stockPicking');
@@ -1886,6 +1887,7 @@ router.patch('/cases/:id', operationsAuth, async (req, res) => {
     const workflowCase = await WorkflowCase.findById(req.params.id);
     if (!workflowCase) return res.status(404).json({ message: 'Workflow case not found' });
     const previousAssignee = workflowCase.assignedTo;
+    const previousMethod = workflowCase.productionMethod;
     const ownershipError = requireOwnedCase(req.user, workflowCase);
     if (ownershipError) return res.status(isUnassigned(workflowCase) ? 409 : 403).json({ message: ownershipError });
 
@@ -1969,6 +1971,15 @@ router.patch('/cases/:id', operationsAuth, async (req, res) => {
     }
     workflowCase.history.push({ actorId: req.user.id, action: 'details_updated', note: cleanText(req.body.note, 1000) });
     await workflowCase.save();
+    // Wax or Resin changed on a task still waiting to print: check that material's shelf again.
+    if (req.body.productionMethod !== undefined && previousMethod !== workflowCase.productionMethod && workflowCase.orderId && workflowCase.orderItemId) {
+      await Order.updateOne(
+        { _id: workflowCase.orderId, 'items._id': workflowCase.orderItemId },
+        { $set: { 'items.$.productionMethod': workflowCase.productionMethod } }
+      );
+      const fromStock = await checkStockBeforePrinting({ app: req.app, res, printCase: workflowCase, actorId: req.user.id });
+      if (fromStock) await refreshOrderFulfillment(workflowCase.orderId, req.user.id, req.app);
+    }
     if (!sameUserId(previousAssignee, workflowCase.assignedTo)) {
       if (previousAssignee) notifyAfter(res, () => notifyTaskRemoved(req.app, previousAssignee, workflowCase));
       if (workflowCase.assignedTo) notifyAfter(res, () => notifyCaseAssignment(req.app, workflowCase, 'reassigned'));
@@ -2028,6 +2039,16 @@ router.post('/cases/:id/models', operationsAuth, requireTeam('boss'), async (req
     res.status(error.statusCode || 500).json({ message: error.message || 'Failed to add model version' });
   }
 });
+
+// Before anything is printed, the shelf is checked: the task's material first,
+// then the other material. What is found goes to the stock check instead.
+const checkStockBeforePrinting = async ({ app, res, printCase, actorId, excludeVariantIds = [] }) => {
+  if (!printCase) return null;
+  const found = await takeStockForPrintCase({ workflowCase: printCase, actorId, findTeamAssignee, targetMinutesForTeam, excludeVariantIds })
+    .catch(error => { console.error('❌ Stock check before printing failed:', error); return null; });
+  if (found?.stockCase?.assignedTo) notifyAfter(res, () => notifyCaseAssignment(app, found.stockCase));
+  return found || null;
+};
 
 router.post('/cases/:id/reroute-print', operationsAuth, async (req, res) => {
   try {
@@ -2095,10 +2116,13 @@ router.post('/cases/:id/reroute-print', operationsAuth, async (req, res) => {
       );
     }
 
+    // Switched to the other material: that material's shelf is checked again.
+    await checkStockBeforePrinting({ app: req.app, res, printCase: workflowCase, actorId: req.user.id });
+
     if (previousAssignee) notifyAfter(res, () => notifyTaskRemoved(req.app, previousAssignee, workflowCase));
     if (previousStatus === 'printing') {
       notifyAfter(res, () => notifyFailedPrint(req.app, workflowCase, reason));
-    } else if (workflowCase.assignedTo) {
+    } else if (workflowCase.assignedTo && workflowCase.status !== 'cancelled') {
       notifyAfter(res, () => notifyCaseAssignment(req.app, workflowCase, 'reassigned'));
     }
     await refreshOrderFulfillment(workflowCase.orderId, req.user.id, req.app);
@@ -2214,6 +2238,7 @@ router.post('/cases/:id/stock-missing', operationsAuth, async (req, res) => {
     session = await mongoose.startSession();
     let printCase;
     let stockCaseId;
+    let missingRowId = null;
     await session.withTransaction(async () => {
       const fail = (message, statusCode = 409) => { const error = new Error(message); error.statusCode = statusCode; throw error; };
       const workflowCase = await WorkflowCase.findById(req.params.id).session(session);
@@ -2236,6 +2261,7 @@ router.post('/cases/:id/stock-missing', operationsAuth, async (req, res) => {
       const method = printMethodForItem(orderItem, workflowCase, product);
       if (!method) fail('Customer Service must choose Wax or Resin for this item before it can be printed');
       if (Number(orderItem.stockQuantity || 0) < missing) fail('The order has fewer reserved units than that');
+      missingRowId = orderItem.inventoryVariantId || null;
 
       // The reserved units are not on the shelf: take them off the count.
       if (order.inventoryState === 'reserved') {
@@ -2265,7 +2291,9 @@ router.post('/cases/:id/stock-missing', operationsAuth, async (req, res) => {
       stockCaseId = workflowCase._id;
     });
 
-    notifyAfter(res, () => notifyCaseAssignment(req.app, printCase));
+    // The row the employee found empty is skipped: the other material is checked.
+    await checkStockBeforePrinting({ app: req.app, res, printCase, actorId: req.user.id, excludeVariantIds: [missingRowId] });
+    if (printCase.status !== 'cancelled') notifyAfter(res, () => notifyCaseAssignment(req.app, printCase));
     await refreshOrderFulfillment(printCase.orderId, req.user.id, req.app);
     res.json({
       stockCase: await hydrateCaseCustomers(await populateCase(WorkflowCase.findById(stockCaseId))),
@@ -2531,10 +2559,16 @@ router.post('/cases/:id/correction', operationsAuth, async (req, res) => {
       const packing = reopened && workflowCase.requestType !== 'pack_order'
         ? await cancelEarlyPackingTask({ orderId: workflowCase.orderId, actorId: req.user.id, note: reason, session })
         : null;
-      result = { workflowCase, printCase, packing, previousAssignee, previousMachineCode, fromStatus };
+      result = { workflowCase, printCase, packing, previousAssignee, previousMachineCode, fromStatus, missingRowId: printCase ? orderItem?.inventoryVariantId || null : null };
     });
 
-    const { workflowCase, printCase, packing, previousAssignee, previousMachineCode, fromStatus } = result;
+    const { workflowCase, printCase, packing, previousAssignee, previousMachineCode, fromStatus, missingRowId } = result;
+    // Sent to printing: the shelf is checked first (a row the boss found empty is skipped).
+    if (printCase) await checkStockBeforePrinting({ app: req.app, res, printCase, actorId: req.user.id, excludeVariantIds: [missingRowId] });
+    else if (workflowCase.requestType === 'print_required' && workflowCase.status === 'ready_to_print' && fromStatus !== 'ready_to_print'
+      && !['quality_check', 'packing', 'completed'].includes(fromStatus)) {
+      await checkStockBeforePrinting({ app: req.app, res, printCase: workflowCase, actorId: req.user.id });
+    }
     if (fromStatus === 'printing' && workflowCase.status !== 'printing' && previousMachineCode) {
       await releaseMachineFromCase({ machineCode: previousMachineCode, workflowCase, actorId: req.user.id, outcome: workflowCase.status === 'completed' ? 'completed' : 'cancelled', reason: 'Boss correction' });
     }
@@ -2827,6 +2861,11 @@ router.post('/cases/:id/transition', operationsAuth, async (req, res) => {
       }
     }
     await workflowCase.save();
+    // Sent to Wax or Resin printing (not a reprint after Quality): the shelf is checked first.
+    if (nextStatus === 'ready_to_print' && !qualityReprint && workflowCase.requestType === 'print_required'
+      && !['printing', 'quality_check', 'packing', 'completed'].includes(previousStatus)) {
+      await checkStockBeforePrinting({ app: req.app, res, printCase: workflowCase, actorId: req.user.id });
+    }
     if (nextStatus === 'printing' && selectedMachine) {
       await assignMachineToCase({ machine: selectedMachine, workflowCase, actorId: req.user.id });
     } else if (previousStatus === 'printing' && previousMachineCode) {

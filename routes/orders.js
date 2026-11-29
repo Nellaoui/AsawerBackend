@@ -1456,6 +1456,15 @@ const validateOrderCore = async ({ orderId, user, body }) => {
       for (const { item } of fromChosenStock) item.fulfillmentStatus = item.printQuantity > 0 ? 'production' : 'stock_reserved';
 
       fulfillmentCases = await createFulfillmentCases(order, productById, user.id, session, confirmItems, waxEmployeeId);
+      // Units of the other material: the stock employee is told which ones to take.
+      for (const { item, method, otherMaterial } of fromChosenStock) {
+        if (!otherMaterial) continue;
+        const stockCase = fulfillmentCases.find(c => c.requestType === 'stock_pick' && String(c.orderItemId) === String(item._id));
+        if (!stockCase) continue;
+        const requirements = `${stockCase.requirements || ''} Take ${method.toUpperCase()} units: no ${item.productionMethod} in stock.`.trim();
+        stockCase.requirements = requirements;
+        await WorkflowCase.updateOne({ _id: stockCase._id }, { $set: { requirements } }, { session });
+      }
       const now = new Date();
       if (!validationCase.startedAt) validationCase.startedAt = now;
       if (fromChosenStock.length) {
@@ -1464,7 +1473,7 @@ const validateOrderCore = async ({ orderId, user, body }) => {
           action: 'stock_found_at_validation',
           fromStatus: 'awaiting_validation',
           toStatus: 'awaiting_validation',
-          note: `Taken from stock instead of printing: ${fromChosenStock.map(({ serial, item, taken, method }) => `${serial} size ${item.size || '-'} x${taken} (${method})`).join(', ')}`.slice(0, 1000)
+          note: `Taken from stock instead of printing: ${fromChosenStock.map(({ serial, item, taken, method, otherMaterial }) => `${serial} size ${item.size || '-'} x${taken} (${method}${otherMaterial ? ', other material' : ''})`).join(', ')}`.slice(0, 1000)
         });
       }
       if (droppedPrint.length) {
