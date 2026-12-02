@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { auth } = require('../middlewares/auth');
 const cloudinary = require('../cloudinaryConfig');
+const { safePublicId, uniquePublicId } = require('../utils/publicId');
 
 const router = express.Router();
 
@@ -61,7 +62,7 @@ router.post('/image', auth, upload.single('image'), async (req, res) => {
     // Upload to Cloudinary
     const result = await cloudinary.uploader.upload(req.file.path, {
       folder: 'products',
-      public_id: path.parse(req.file.filename).name,
+      public_id: safePublicId(req.file.filename),
     });
 
     // Delete local file after upload
@@ -119,7 +120,7 @@ router.post('/image-base64', auth, async (req, res) => {
     const dataURI = `data:${resolvedMimeType};base64,${image}`;
     const result = await cloudinary.uploader.upload(dataURI, {
       folder: 'products',
-      public_id: path.parse(filename).name,
+      public_id: uniquePublicId(filename),
       ...(HEIC_MIME.includes(resolvedMimeType.toLowerCase()) ? { format: 'jpg' } : {})
     });
 
