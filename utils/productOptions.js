@@ -71,6 +71,18 @@
     return sizes.length === 1 ? sizes[0] : '';
   };
 
+  /**
+   * Old app builds sent a collier/gourmette width in the old "height" field ("7mm").
+   * Use it as the width when no width came and the product offers that width.
+   */
+  const widthFromLine = (line, product) => {
+    const width = cleanWidth(line && line.width);
+    if (width) return width;
+    const legacy = cleanWidth(line && line.height);
+    const offered = (product && product.availableWidths || []).map(cleanWidth);
+    return legacy && offered.includes(legacy) ? legacy : '';
+  };
+
   const presetSizes = (type, presets) => cleanList(presets && presets[presetKey(type)] && presets[presetKey(type)].availableSizes);
 
   /**
@@ -92,7 +104,7 @@
   };
 
   return {
-    onlySizeOf, PRESET_SIZE_TYPES, NO_SIZE_TYPES, ONE_SIZE, CLASP_TYPES, CLASP_LABELS,
+    onlySizeOf, widthFromLine, PRESET_SIZE_TYPES, NO_SIZE_TYPES, ONE_SIZE, CLASP_TYPES, CLASP_LABELS,
     normalizeType, presetKey, typeHasSizes, typeHasWidths, cleanWidth, stockWidthFor, typeHasClasps, usesPresetSizes,
     PRODUCT_FIXED_CLASPS, stockClaspFor, cleanList, cleanClasps, presetSizes, productOptionsFor,
   };

@@ -334,11 +334,15 @@ const orderLinesKey = lines => (lines || [])
 const findRecentDuplicateOrder = async (userId, items) => {
   // Lines without a size get the product's only size, as the order itself will.
   const validIds = [...new Set((items || []).map(line => String(line.productId)).filter(id => mongoose.Types.ObjectId.isValid(id)))];
-  const sizedProducts = validIds.length ? await Product.find({ _id: { $in: validIds } }).select('type availableSizes').lean() : [];
+  const sizedProducts = validIds.length ? await Product.find({ _id: { $in: validIds } }).select('type availableSizes availableWidths').lean() : [];
   const onlySizeById = new Map(sizedProducts.map(product => [String(product._id), productOptions.typeHasSizes(product.type) && !Sartla.isSartlaType(product.type) ? productOptions.onlySizeOf(product) : '']));
-  const wanted = orderLinesKey((items || []).map(line => (
-    String(line.size ?? '').trim() ? line : { ...line, size: onlySizeById.get(String(line.productId)) || line.size }
-  )));
+  const productById = new Map(sizedProducts.map(product => [String(product._id), product]));
+  // An old app's height ("7mm") is stored as the width, so compare it as the width too.
+  const wanted = orderLinesKey((items || []).map(line => {
+    const { height: _height, ...rest } = line;
+    const withWidth = { ...rest, width: productOptions.widthFromLine(line, productById.get(String(line.productId))) || line.width };
+    return String(line.size ?? '').trim() ? withWidth : { ...withWidth, size: onlySizeById.get(String(line.productId)) || line.size };
+  }));
   const recent = await Order.find({
     userId,
     status: { $ne: 'cancelled' },
@@ -451,7 +455,7 @@ router.post('/', auth, validateOrderData, async (req, res) => {
           quantity: Number(item.quantity),
           size: item.size,
           clasp: item.clasp,
-          width: item.width,
+          width: productOptions.widthFromLine(item, productById.get(String(item.productId))),
           braceletCount: item.braceletCount
         }));
 

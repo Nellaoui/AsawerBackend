@@ -103,3 +103,18 @@ describe('onlySizeOf', () => {
     expect(onlySizeOf(null)).toBe('');
   });
 });
+
+describe('widthFromLine', () => {
+  const { widthFromLine } = require('../utils/productOptions');
+  const product = { availableWidths: ['7', '9', '11'] };
+  test('keeps a real width', () => {
+    expect(widthFromLine({ width: '9 mm', height: '7mm' }, product)).toBe('9');
+  });
+  test('old app height "7mm" becomes width 7 when the product offers it', () => {
+    expect(widthFromLine({ height: '7mm' }, product)).toBe('7');
+  });
+  test('ignores a height the product does not offer', () => {
+    expect(widthFromLine({ height: '5mm' }, product)).toBe('');
+    expect(widthFromLine({}, product)).toBe('');
+  });
+});

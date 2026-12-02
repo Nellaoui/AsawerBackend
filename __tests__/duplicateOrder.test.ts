@@ -1,5 +1,6 @@
 export {};
 const Order = require('../models/Order');
+const Product = require('../models/Product');
 const router = require('../routes/orders');
 
 const find = (rows: any[]) => jest.spyOn(Order, 'find').mockReturnValue({ select: () => ({ lean: async () => rows }) } as any);
@@ -11,6 +12,14 @@ describe('same order sent twice', () => {
   test('the same cart a moment later is found as a duplicate', async () => {
     find([{ orderNumber: 'ASW-1', items: [{ ...line(), productId: { _id: 'p1' } }, line({ productId: 'p2', quantity: 3, size: '' })] }]);
     const found = await router.findRecentDuplicateOrder('u1', [line({ productId: 'p2', quantity: 3, size: undefined }), line()]);
+    expect(found?.orderNumber).toBe('ASW-1');
+  });
+
+  test("an old app's height 7mm is the same as the stored width 7", async () => {
+    const id = '64b000000000000000000001';
+    jest.spyOn(Product, 'find').mockReturnValue({ select: () => ({ lean: async () => [{ _id: id, type: 'collier', availableSizes: ['18'], availableWidths: ['7', '9'] }] }) } as any);
+    find([{ orderNumber: 'ASW-1', items: [line({ productId: id, width: '7' })] }]);
+    const found = await router.findRecentDuplicateOrder('u1', [line({ productId: id, height: '7mm' })]);
     expect(found?.orderNumber).toBe('ASW-1');
   });
 
