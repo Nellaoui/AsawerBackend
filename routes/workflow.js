@@ -166,6 +166,25 @@ const isForwardMove = entry => {
 };
 const taskSort = { priority: -1, taskKind: -1, deadlineAt: 1, 'quote.dueDate': 1, createdAt: 1 };
 
+// Same order as `taskSort`, done in Node. The whole task list used to be sorted
+// by MongoDB, which holds every full task (with its history) in memory and
+// failed at its 32 MB limit. Missing values come first, like MongoDB does.
+const compareValues = (a, b) => {
+  const missingA = a === null || a === undefined;
+  const missingB = b === null || b === undefined;
+  if (missingA || missingB) return missingA === missingB ? 0 : (missingA ? -1 : 1);
+  const left = a instanceof Date ? a.getTime() : a;
+  const right = b instanceof Date ? b.getTime() : b;
+  return left < right ? -1 : left > right ? 1 : 0;
+};
+const compareByTaskSort = (a, b) =>
+  compareValues(b.priority, a.priority)
+  || compareValues(b.taskKind, a.taskKind)
+  || compareValues(a.deadlineAt, b.deadlineAt)
+  || compareValues(a.quote && a.quote.dueDate, b.quote && b.quote.dueDate)
+  || compareValues(a.createdAt, b.createdAt)
+  || compareValues(String(a._id), String(b._id));
+
 const minutesBetween = (start, end = new Date()) => {
   if (!start) return null;
   return Math.max(Math.round((new Date(end).getTime() - new Date(start).getTime()) / 60000), 0);
@@ -889,7 +908,9 @@ router.get('/cases', operationsAuth, async (req, res) => {
 
     // A page holds whole orders, not product tasks: one order with many
     // products used to fill a page and push every other order to later pages.
-    let rows = await WorkflowCase.find(filter).sort(taskSort).select(mineDone ? '_id orderId history' : '_id orderId priority status reprintParts').lean();
+    // No MongoDB sort here (see compareByTaskSort): read light rows, sort in Node.
+    let rows = await WorkflowCase.find(filter).select((mineDone ? '_id orderId history' : '_id orderId priority status reprintParts') + ' taskKind deadlineAt quote.dueDate createdAt').lean();
+    rows.sort(compareByTaskSort);
     const myDoneAt = new Map();
     if (mineDone) {
       for (const row of rows) {
