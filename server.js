@@ -21,6 +21,7 @@ const { startStepTimeTracker } = require('./utils/stepTimes');
 const { startBackupScheduler } = require('./utils/backupService');
 const { startArchivePurge } = require('./utils/archivePurge');
 const { installErrorMonitoring, monitorExpressError } = require('./utils/errorMonitor');
+const { corsDelegate, safetyHeaders } = require('./utils/httpSecurity');
 const { ensureDefaultMachines } = require('./utils/machineRegistry');
 const { STAFF_ROOM, APP_ROOM, userRoom, isStaffUser, broadcastOnWrite, setLiveIo, broadcastCatalogsOnWrite } = require('./utils/liveUpdates');
 
@@ -31,24 +32,11 @@ const app = express();
 installErrorMonitoring();
 
 // Middleware
-// Enable CORS for all origins and handle preflight OPTIONS requests globally
-const corsOptions = {
-  origin: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'X-Test-Mode', 'Idempotency-Key', 'X-Device-Id', 'X-Device-Name', 'X-Device-Platform'],
-  credentials: true
-};
-app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
-
-// Safety-net: ensure CORS headers appear on every response (including errors)
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
-  res.header('Access-Control-Allow-Credentials', 'true');
-  res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,PATCH,OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With,Accept,X-Test-Mode,Idempotency-Key,X-Device-Id,X-Device-Name,X-Device-Platform');
-  next();
-});
+app.disable('x-powered-by');
+app.use(safetyHeaders);
+// Only our own websites may call the API from a browser.
+app.use(cors(corsDelegate));
+app.options('*', cors(corsDelegate));
 // Gzip JSON and HTML responses; catalog lists shrink several times over.
 app.use(compression());
 app.use(express.json({ limit: '50mb' }));
@@ -57,9 +45,16 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 // Serve static files (uploaded images)
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-// Debug middleware to log all requests
+// Log only what needs attention: server errors and slow answers.
+const SLOW_REQUEST_MS = 1000;
 app.use((req, res, next) => {
-  console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    const took = Date.now() - startedAt;
+    if (res.statusCode >= 500 || took >= SLOW_REQUEST_MS) {
+      console.log(`${new Date().toISOString()} - ${req.method} ${req.originalUrl.split('?')[0]} ${res.statusCode} ${took}ms`);
+    }
+  });
   next();
 });
 
@@ -87,10 +82,7 @@ db.once('open', () => {
 const server = http.createServer(app);
 
 const io = new Server(server, {
-  cors: {
-    origin: true,
-    credentials: true
-  }
+  cors: corsDelegate
 });
 
 // Map userId -> Set(socketId)
@@ -115,7 +107,7 @@ io.use(async (socket, next) => {
         }
       }
       const user = await User.findOne({ email });
-      if (user) {
+      if (user && user.isActive !== false) {
         socket.data.userId = user._id.toString();
         socket.data.isStaff = isStaffUser(user);
       }
@@ -125,7 +117,7 @@ io.use(async (socket, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     if (decoded && decoded.userId) {
       const user = await User.findById(decoded.userId).select('-password');
-      if (user) {
+      if (user && user.isActive !== false) {
         socket.data.userId = user._id.toString();
         socket.data.isStaff = isStaffUser(user);
       }
@@ -154,18 +146,9 @@ io.on('connection', (socket) => {
     socket.join(userRoom(uid));
   }
 
-  socket.on('identify', (userId) => {
-    try {
-      if (!userId) return;
-      const uid = String(userId);
-      if (!socketsByUser.has(uid)) socketsByUser.set(uid, new Set());
-      socketsByUser.get(uid).add(socket.id);
-      socket.data.userId = uid;
-      console.log(`Socket ${socket.id} identified as user ${uid}`);
-    } catch (e) {
-      console.error('Error in identify handler', e);
-    }
-  });
+  // Older apps still send 'identify' with a user id. It is ignored on purpose:
+  // only the signed token of the handshake says who this is, otherwise anyone
+  // could receive another person's notifications.
 
   socket.on('disconnect', () => {
     const uid = socket.data.userId;

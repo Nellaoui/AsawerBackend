@@ -8,6 +8,7 @@ const mongoose = require('mongoose');
 const { EJSON } = require('bson');
 const BackupRun = require('../models/BackupRun');
 const AuditLog = require('../models/AuditLog');
+const { offsiteConfigured, uploadBackup } = require('./offsiteBackup');
 
 const BACKUP_FORMAT = 'asawer-mongodb-backup-v1';
 const backupDirectory = () => path.resolve(process.env.BACKUP_DIR || path.join(__dirname, '..', 'backups'));
@@ -48,10 +49,25 @@ const verifyBackupFile = async filePath => {
   return { checksum: hash.digest('hex'), bytes };
 };
 
+// A failed second copy never spoils the backup itself; it is written on the
+// run, and the boss sees it under System safety.
+const saveOffsite = async run => {
+  if (!offsiteConfigured()) return;
+  try {
+    await uploadBackup(run.filePath, run.fileName.replace(/\.json\.gz$/, ''));
+    run.offsiteStatus = 'completed';
+  } catch (error) {
+    console.error('Second backup copy failed:', error);
+    run.offsiteStatus = 'failed';
+    run.offsiteError = String(error.message || error).slice(0, 2000);
+  }
+  await run.save();
+};
+
 const createDatabaseBackup = async ({ reason = 'scheduled', actorId = null } = {}) => {
   if (mongoose.connection.readyState !== 1) throw new Error('Database is not connected');
   const startedAt = new Date();
-  const run = await BackupRun.create({ status: 'running', startedAt });
+  const run = await BackupRun.create({ status: 'running', startedAt, reason });
   try {
     const collections = (await mongoose.connection.db.listCollections({}, { nameOnly: true }).toArray())
       .map(item => item.name)
@@ -83,6 +99,7 @@ const createDatabaseBackup = async ({ reason = 'scheduled', actorId = null } = {
     run.checksum = checksum;
     run.completedAt = completedAt;
     await run.save();
+    await saveOffsite(run);
     await AuditLog.create({
       category: 'backup', action: 'database_backup_completed', actorId,
       entityType: 'backup', entityId: String(run._id),
@@ -98,14 +115,32 @@ const createDatabaseBackup = async ({ reason = 'scheduled', actorId = null } = {
   }
 };
 
+// Due when no scheduled backup was started within the interval. The database
+// remembers the last one, so a restart or deploy neither skips a day nor, if a
+// backup ever crashes the server, starts it again straight away.
+const scheduledBackupIsDue = async (intervalMs, now = Date.now()) =>
+  !(await BackupRun.exists({ reason: 'scheduled', startedAt: { $gt: new Date(now - intervalMs) } }));
+
+const CHECK_EVERY_MS = 10 * 60 * 1000;
 let backupTimer = null;
 const startBackupScheduler = () => {
   if (backupTimer || process.env.DISABLE_AUTOMATIC_BACKUPS === 'true') return;
   const hours = Math.max(Number(process.env.BACKUP_INTERVAL_HOURS || 24), 1);
   const intervalMs = hours * 60 * 60 * 1000;
-  const run = () => createDatabaseBackup({ reason: 'scheduled' }).catch(error => console.error('Automatic database backup failed:', error));
-  backupTimer = setInterval(run, intervalMs);
+  let running = false;
+  const check = async () => {
+    if (running) return;
+    running = true;
+    try {
+      if (await scheduledBackupIsDue(intervalMs)) await createDatabaseBackup({ reason: 'scheduled' });
+    } catch (error) {
+      console.error('Automatic database backup failed:', error);
+    } finally {
+      running = false;
+    }
+  };
+  backupTimer = setInterval(check, CHECK_EVERY_MS);
   backupTimer.unref?.();
 };
 
-module.exports = { backupDirectory, createDatabaseBackup, startBackupScheduler };
+module.exports = { backupDirectory, createDatabaseBackup, scheduledBackupIsDue, startBackupScheduler };

@@ -2,6 +2,17 @@
 
 The API creates a verified, compressed full-database backup every 24 hours. Run `npm run backup` from the `backend` directory whenever an immediate recovery point is needed. Backup files are stored in `backend/backups` unless `BACKUP_DIR` is configured.
 
+## Second copy outside the server
+
+With `BACKUP_ENCRYPTION_KEY` set (20 characters or more), every backup is also encrypted and saved to Cloudinary (`asawer-backups`, last 7 kept). Keep that key somewhere other than the server too: without it the copies cannot be opened. From `backend`:
+
+```powershell
+node scripts/fetchBackup.js                     # list the copies
+node scripts/fetchBackup.js <name> copy.json.gz  # download and decrypt one
+```
+
+The boss sees under System safety whether the last backup has its second copy.
+
 ## Restore after data loss or corruption
 
 1. Stop the API so no orders, stock changes, or task actions arrive during recovery.

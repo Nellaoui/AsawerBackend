@@ -8,7 +8,13 @@ const sendInviteEmail = require('../utils/emailInvite');
 const { MESSAGES, decidePhoneSignIn, deviceFromBody, canApprovePhoneChanges } = require('../utils/customerPhones');
 const { getRequireApp, recordPhoneRequest } = require('../utils/customerPhoneService');
 
+const { newAccountLimit, wrongPasswordAddressLimit, wrongPasswordLimit } = require('../utils/httpSecurity');
+
 const router = express.Router();
+
+// One counter for both sign-in pages, so switching page gives no extra tries.
+// They run after the validators, which bring the email to one spelling.
+const signInLimits = [wrongPasswordAddressLimit(), wrongPasswordLimit()];
 
 // Token expiry policy: 30d in development, 7d in production.
 // Can be overridden via environment variable JWT_EXPIRES_IN.
@@ -28,28 +34,8 @@ const refusedSignIns = {
   web: { code: 'PHONE_APP_REQUIRED', message: MESSAGES.webBlocked }
 };
 
-// TEMPORARY: Migration endpoint to add phone field to existing users
-router.get('/migrate-phone', async (req, res) => {
-  try {
-    const result = await User.updateMany(
-      { phone: { $exists: false } }, // Find users without phone field
-      { $set: { phone: '' } }        // Set empty phone
-    );
-
-    console.log('Phone migration result:', result);
-    res.json({
-      message: 'Users updated with phone field',
-      modifiedCount: result.modifiedCount,
-      success: true
-    });
-  } catch (error) {
-    console.error('Error migrating user phone field:', error);
-    res.status(500).json({ message: 'Migration failed', success: false });
-  }
-});
-
 // Register user
-router.post('/register', [
+router.post('/register', newAccountLimit(), [
   body('email').isEmail().normalizeEmail(),
   body('password').isLength({ min: 6 }),
   body('name').notEmpty().trim(),
@@ -201,10 +187,10 @@ const loginHandler = ({ operationsOnly = false } = {}) => async (req, res) => {
 };
 
 // Customer/mobile login. Employee credentials are deliberately rejected here.
-router.post('/login', loginValidators(), loginHandler());
+router.post('/login', loginValidators(), signInLimits, loginHandler());
 
 // Operations portal login. Only administrators and employees can use it.
-router.post('/operations-login', loginValidators(), loginHandler({ operationsOnly: true }));
+router.post('/operations-login', loginValidators(), signInLimits, loginHandler({ operationsOnly: true }));
 
 // Send invite (Admin only)
 router.post('/invite', adminAuth, [

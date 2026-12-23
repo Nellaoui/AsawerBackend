@@ -8,6 +8,10 @@ const backupRunSchema = new mongoose.Schema({
   documentCount: { type: Number, default: 0, min: 0 },
   bytes: { type: Number, default: 0, min: 0 },
   checksum: { type: String, default: '', maxlength: 128 },
+  reason: { type: String, default: '', maxlength: 100 },
+  // Second copy outside the server (utils/offsiteBackup.js).
+  offsiteStatus: { type: String, enum: ['off', 'completed', 'failed'], default: 'off' },
+  offsiteError: { type: String, default: '', maxlength: 2000 },
   error: { type: String, default: '', maxlength: 2000 },
   startedAt: { type: Date, default: Date.now },
   completedAt: { type: Date, default: null, index: true }
