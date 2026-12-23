@@ -48,6 +48,8 @@ const { buildOverview } = require('../utils/bossOverview');
 
 const { ensurePickupCode } = require('../utils/pickupCode');
 const router = express.Router();
+const { createWorkflowReadGate } = require('../utils/workflowReadGate');
+const limitWorkflowRead = createWorkflowReadGate();
 
 const MANUAL_CASE_TYPES = ['general_task', 'product_missing', 'model_file_missing', 'dimensions_missing', 'customization'];
 
@@ -400,7 +402,7 @@ router.get('/step-times', operationsAuth, (req, res) => {
   res.json({ minSamples: MIN_SAMPLES, steps: stepTimesSnapshot() });
 });
 
-router.get('/summary', operationsAuth, async (req, res) => {
+router.get('/summary', operationsAuth, limitWorkflowRead(async (req, res) => {
   try {
     const mineFilter = { ...visibleUnarchivedFilter(), ...scopedCaseFilter(req.user, 'mine'), status: ACTIVE_STATUSES };
     const availableFilter = { ...visibleUnarchivedFilter(), ...scopedCaseFilter(req.user, 'available'), status: ACTIVE_STATUSES };
@@ -434,7 +436,7 @@ router.get('/summary', operationsAuth, async (req, res) => {
     console.error('Error fetching workflow summary:', error);
     res.status(500).json({ message: 'Failed to fetch workflow summary' });
   }
-});
+}));
 
 // The boss manages the operations team from the same portal as every employee.
 router.get('/team', operationsAuth, async (req, res) => {
@@ -743,7 +745,7 @@ const attachOrderLines = async (cases) => {
   });
 };
 
-router.get('/cases', operationsAuth, async (req, res) => {
+router.get('/cases', operationsAuth, limitWorkflowRead(async (req, res) => {
   try {
     const requestedAt = new Date();
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
@@ -951,7 +953,7 @@ router.get('/cases', operationsAuth, async (req, res) => {
     console.error('Error fetching workflow cases:', error);
     res.status(500).json({ message: 'Failed to fetch workflow cases' });
   }
-});
+}));
 
 // Customer Service finds a task anywhere in the pipeline by order number, product reference or customer.
 const FIND_STAGE_LABELS = {

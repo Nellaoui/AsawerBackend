@@ -489,7 +489,7 @@
     // Only a deadline someone typed in sorts the lists. The step timer restarts at every step, so sorting by it reshuffled products after they were sent to printing.
     const explicitDeadline=item=>{const explicit=item.deadlineAt||item.quote?.dueDate;return explicit?new Date(explicit):null};
     const dueInfo=item=>{if(isClosed(item))return{label:pretty(item.status),className:''};const due=effectiveDeadline(item);if(!due||Number.isNaN(due.getTime()))return{label:'No deadline',className:''};const now=new Date();if(due<now)return{label:'Late by '+formatMinutes(stepMinutes(item.status,due,now)),className:'overdue'};const remaining=stepMinutes(item.status,now,due);if(remaining<=30)return{label:'Due in '+formatMinutes(remaining),className:'today'};return{label:'Due '+dateText(due),className:''}};
-    async function api(path,options={}){const headers={'Content-Type':'application/json',...(options.headers||{})};try{const saved=localStorage.getItem('authToken');if(state.token&&saved)state.token=saved}catch{}if(state.token)headers.Authorization='Bearer '+state.token;const response=await fetch(API+path,{...options,headers});const data=await response.json().catch(()=>({}));if(response.status===401&&state.token&&!path.startsWith('/auth/')){signOut(SIGNED_OUT);throw new Error(SIGNED_OUT)}if(!response.ok)throw new Error(data.message||'Request failed ('+response.status+')');return data}
+    async function api(path,options={}){const headers={'Content-Type':'application/json',...(options.headers||{})};try{const saved=localStorage.getItem('authToken');if(state.token&&saved)state.token=saved}catch{}if(state.token)headers.Authorization='Bearer '+state.token;const response=await fetch(API+path,{...options,headers});const data=await response.json().catch(()=>({}));if(response.status===401&&state.token&&!path.startsWith('/auth/')){signOut(SIGNED_OUT);throw new Error(SIGNED_OUT)}if(!response.ok){const error=new Error(data.message||'Request failed ('+response.status+')');error.status=response.status;throw error}return data}
 
     const OV_STAGES=[['stock_check','Stock check'],['waiting_print','Waiting to print'],['wax_print','Wax printing'],['resin_print','Resin printing'],['quality','Quality'],['packing','Packing'],['setup','Setup'],['blocked','Blocked']];
     function ovDelta(current,previous){const diff=Math.round((Number(current||0)-Number(previous||0))*100)/100;return(diff>0?'▲ +':diff<0?'▼ ':'● ')+diff+' vs before'}
@@ -607,9 +607,9 @@
     function casesParams(page){const params=new URLSearchParams({page:String(page),limit:'50',scope:state.scope});const filteringStage=state.scope==='all'&&!state.status&&Boolean(state.stage);if(!state.status&&!filteringStage&&!state.archived)params.set('active','true');if(state.archived)params.set('archived','true');if(state.taskKind)params.set('taskKind',state.taskKind);if(state.status)params.set('status',state.status);if(filteringStage)params.set('stage',state.stage);if(state.customerId)params.set('customerId',state.customerId);if(state.method)params.set('method',state.method);if(state.plateFilter&&!state.status&&!filteringStage&&!state.archived)params.set('plate',state.plateFilter);if($('search').value.trim())params.set('search',$('search').value.trim());return params}
     // The printing page is one long list: more orders load as you scroll, never everything at once. A live refresh re-reads the pages already shown.
     const scrollMode=()=>usePrintTabs()&&state.printView!=='plates';
-    async function fetchCaseList(pages,only){if(only)return api('/workflow/cases?'+casesParams(only));if(pages<=1)return api('/workflow/cases?'+casesParams(1));const all=await Promise.all(Array.from({length:pages},(_,i)=>api('/workflow/cases?'+casesParams(i+1))));const seen=new Set();const cases=all.flatMap(page=>page.cases).filter(item=>!seen.has(item._id)&&seen.add(item._id));return{...all[0],cases}}
-    let moreBusy=false;
-    async function loadMore(){if(moreBusy||!scrollMode()||state.page>=state.pages)return;moreBusy=true;const requestId=casesRequestId;$('moreSentinel').textContent='Loading more…';try{const next=state.page+1;const reply=await fetchCaseList(1,next);if(requestId!==casesRequestId)return;const known=new Set(state.cases.map(item=>item._id));state.cases=state.cases.concat(reply.cases.filter(item=>!known.has(item._id)));state.page=next;state.pages=reply.pagination.pages;state.total=reply.pagination.total;renderCases()}catch(error){show('workspaceError',error.message)}finally{moreBusy=false;$('moreSentinel').textContent='';setTimeout(moreCheck,0)}}
+    async function fetchCaseList(pages,only,requestId=casesRequestId){if(only)return api('/workflow/cases?'+casesParams(only));if(pages<=1)return api('/workflow/cases?'+casesParams(1));const all=[];for(let i=0;i<pages;i++){if(requestId!==casesRequestId)return null;all.push(await api('/workflow/cases?'+casesParams(i+1)))}if(requestId!==casesRequestId)return null;const seen=new Set();const cases=all.flatMap(page=>page.cases).filter(item=>!seen.has(item._id)&&seen.add(item._id));return{...all[0],cases}}
+    let moreBusy=false,moreRetryAt=0,moreRetryRequestId=-1;
+    async function loadMore(){if(moreBusy||!scrollMode()||state.page>=state.pages||(moreRetryRequestId===casesRequestId&&Date.now()<moreRetryAt))return;moreBusy=true;const requestId=casesRequestId;let retryDelay=0;$('moreSentinel').textContent='Loading more…';try{const next=state.page+1;const reply=await fetchCaseList(1,next,requestId);if(requestId!==casesRequestId)return;const known=new Set(state.cases.map(item=>item._id));state.cases=state.cases.concat(reply.cases.filter(item=>!known.has(item._id)));state.page=next;state.pages=reply.pagination.pages;state.total=reply.pagination.total;renderCases()}catch(error){if(requestId!==casesRequestId)return;retryDelay=error.status===503?10000:5000;moreRetryRequestId=requestId;moreRetryAt=Date.now()+retryDelay;show('workspaceError',error.message)}finally{moreBusy=false;$('moreSentinel').textContent='';setTimeout(moreCheck,retryDelay)}}
     function moreCheck(){if(!scrollMode()||moreBusy||state.page>=state.pages)return;if(!$('moreSentinel').getClientRects().length)return;if($('moreSentinel').getBoundingClientRect().top<innerHeight+600)loadMore()}
     window.addEventListener('scroll',moreCheck,{passive:true});
     // Saved lists: the page opens with the last list this browser saw, then refreshes quietly.
@@ -622,10 +622,47 @@
     // Quick refresh: ask the server only for what changed since the last sync and patch those orders into the list on screen.
     // Anything it cannot patch safely (a new order in the list, other filters, printing pages) falls back to the full reload.
     let tickCount=0;
-    async function refreshChanged(options={}){
+    // Serialize full/delta refreshes; keep only the newest pending request.
+    // Explicit filter/page changes supersede old results, while socket/poll
+    // refreshes coalesce and never create a concurrent chain.
+    let taskRefreshActive=false, taskRefreshPending=null;
+    function queueTaskRefresh(full,options){
+      const intent={full,options:{live:options?.live===true,summary:options?.summary===true,arrive:options?.arrive===true},user:state.user};
+      if(taskRefreshActive){
+        if(full)++casesRequestId;
+        if(!taskRefreshPending){
+          let resolve,reject;
+          const promise=new Promise((yes,no)=>{resolve=yes;reject=no});
+          taskRefreshPending={...intent,promise,resolve,reject};
+        }else{
+          const pending=taskRefreshPending;
+          if(full||!pending.full){pending.full=full;pending.options=intent.options;pending.user=intent.user}
+          else if(pending.user===intent.user){pending.options.arrive ||= intent.options.arrive}
+        }
+        return taskRefreshPending.promise;
+      }
+      taskRefreshActive=true;
+      return runTaskRefresh(intent);
+    }
+    async function runTaskRefresh(intent){
+      try{
+        if(!intent.user||state.user!==intent.user)return;
+        return await (intent.full?loadAllNow(intent.options):refreshChangedNow(intent.options));
+      }finally{
+        taskRefreshActive=false;
+        const pending=taskRefreshPending;taskRefreshPending=null;
+        if(pending){
+          taskRefreshActive=true;
+          runTaskRefresh(pending).then(pending.resolve,pending.reject);
+        }
+      }
+    }
+    function loadAll(options={}){return queueTaskRefresh(true,options)}
+    function refreshChanged(options={}){return queueTaskRefresh(false,options)}
+    async function refreshChangedNow(options={}){
       const key=cacheable()?casesCacheKey():'';
       const ok=key&&key===state.casesKey&&state.syncedAt&&state.cases.length&&state.cases.length<=300&&!(state.status==='completed'&&state.scope==='mine')&&!$('refresh').disabled;
-      if(!ok)return loadAll({live:true,summary:true,arrive:options.arrive});
+      if(!ok)return loadAllNow({live:true,summary:true,arrive:options.arrive});
       const requestId=++casesRequestId;
       try{
         const since=new Date(new Date(state.syncedAt).getTime()-5000).toISOString();
@@ -634,8 +671,8 @@
         if(requestId!==casesRequestId)return;
         const shown=new Set(state.cases.map(c=>String(c._id)));
         const changed=(data.cases||[]).filter(c=>!pendingGone.has(String(c._id)));
-        if(changed.some(c=>!shown.has(String(c._id))))return loadAll({live:true,summary:true,arrive:options.arrive});
-        if((data.gone||[]).length&&state.pages>1)return loadAll({live:true,summary:true,arrive:options.arrive});
+        if(changed.some(c=>!shown.has(String(c._id))))return loadAllNow({live:true,summary:true,arrive:options.arrive});
+        if((data.gone||[]).length&&state.pages>1)return loadAllNow({live:true,summary:true,arrive:options.arrive});
         const gone=new Set(data.gone||[]);const byId=new Map(changed.map(c=>[String(c._id),c]));
         const before=state.cases.length;
         state.cases=state.cases.filter(c=>!gone.has(String(c._id))&&!pendingGone.has(String(c._id))).map(c=>byId.get(String(c._id))||c);
@@ -644,9 +681,9 @@
         renderCases();if(summary)renderSummary(summary);saveCasesCache(key);
         if($('taskFinderInput').value.trim())queueTaskFinder();
         $('lastSync').textContent='Updated '+new Date().toLocaleTimeString('en-GB',{timeZone:'Africa/Casablanca',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-      }catch(error){if(requestId===casesRequestId)return loadAll({live:true,summary:true,arrive:options.arrive})}
+      }catch(error){if(requestId!==casesRequestId)return;if(error.status===503){$('lastSync').textContent='Workshop busy; retrying shortly';return}return loadAllNow({live:true,summary:true,arrive:options.arrive})}
     }
-    async function loadAll(options={}){const live=options.live===true;loadReadyCounts();const requestId=++casesRequestId;const cacheKey=cacheable()?casesCacheKey():'';if(!live&&cacheKey&&state.casesKey!==cacheKey){const hit=readCasesCache(cacheKey);if(hit){state.cases=hit.cases.filter(item=>!pendingGone.has(String(item._id)));state.pages=hit.pages;state.total=hit.total;renderCases()}}show('workspaceError');if(!live&&!state.cases.length)$('cases').innerHTML='<div class="skeleton-list" aria-label="Loading tasks"><div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div>';$('refresh').disabled=true;$('lastSync').textContent='Syncing…';const scrollPages=scrollMode()?Math.max(state.page,1):1;const onePage=scrollMode()?0:Math.max(state.page,1);try{const [data,summary,printingCustomers,stepTimes,plates,machines]=await Promise.all([fetchCaseList(scrollPages,onePage),live&&!options.summary?Promise.resolve(null):api('/workflow/summary'),(isPrintingRole()||isQualityPackingRole())?api('/workflow/print-customers').catch(()=>null):Promise.resolve(null),live&&!options.summary?Promise.resolve(null):api('/workflow/step-times').catch(()=>null),isPrintingRole()?api('/workflow/plates').catch(()=>null):Promise.resolve(null),isPrintingRole()?api('/machines').catch(()=>null):Promise.resolve(null)]);if(requestId!==casesRequestId)return;if(pendingGone.size)data.cases=data.cases.filter(item=>!pendingGone.has(String(item._id)));if(stepTimes?.steps)state.stepTimes=stepTimes.steps;if(Array.isArray(plates))state.plates=plates;if(Array.isArray(machines))state.machines=machines;const previousIds=new Set(state.cases.map(item=>String(item._id)));state.arrivingIds=options.arrive&&previousIds.size?new Set(data.cases.map(item=>String(item._id)).filter(id=>!previousIds.has(id))):new Set();state.cases=data.cases;state.pages=data.pagination.pages;state.total=data.pagination.total;state.syncedAt=data.serverTime||null;state.casesKey=cacheKey;saveCasesCache(cacheKey);if(printingCustomers){const previousCustomerId=state.customerId;state.customers=printingCustomers;renderCustomerOptions();if(previousCustomerId&&!state.customerId){state.page=1;return loadAll({live})}}renderCases();state.arrivingIds=new Set();if(summary)renderSummary(summary);if($('taskFinderInput').value.trim())queueTaskFinder();$('lastSync').textContent='Updated '+new Date().toLocaleTimeString('en-GB',{timeZone:'Africa/Casablanca',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})}catch(error){if(requestId!==casesRequestId)return;if(/token|authorization|sign in/i.test(error.message))return signOut(error.message);show('workspaceError',error.message);$('lastSync').textContent='Sync paused'}finally{if(requestId===casesRequestId)$('refresh').disabled=false}}
+    async function loadAllNow(options={}){const live=options.live===true;loadReadyCounts();const requestId=++casesRequestId;const cacheKey=cacheable()?casesCacheKey():'';if(!live&&cacheKey&&state.casesKey!==cacheKey){const hit=readCasesCache(cacheKey);if(hit){state.cases=hit.cases.filter(item=>!pendingGone.has(String(item._id)));state.pages=hit.pages;state.total=hit.total;renderCases()}}show('workspaceError');if(!live&&!state.cases.length)$('cases').innerHTML='<div class="skeleton-list" aria-label="Loading tasks"><div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div>';$('refresh').disabled=true;$('lastSync').textContent='Syncing…';const scrollPages=scrollMode()?Math.max(state.page,1):1;const onePage=scrollMode()?0:Math.max(state.page,1);try{const [data,summary,printingCustomers,stepTimes,plates,machines]=await Promise.all([fetchCaseList(scrollPages,onePage,requestId),live&&!options.summary?Promise.resolve(null):api('/workflow/summary'),(isPrintingRole()||isQualityPackingRole())?api('/workflow/print-customers').catch(()=>null):Promise.resolve(null),live&&!options.summary?Promise.resolve(null):api('/workflow/step-times').catch(()=>null),isPrintingRole()?api('/workflow/plates').catch(()=>null):Promise.resolve(null),isPrintingRole()?api('/machines').catch(()=>null):Promise.resolve(null)]);if(requestId!==casesRequestId)return;if(pendingGone.size)data.cases=data.cases.filter(item=>!pendingGone.has(String(item._id)));if(stepTimes?.steps)state.stepTimes=stepTimes.steps;if(Array.isArray(plates))state.plates=plates;if(Array.isArray(machines))state.machines=machines;const previousIds=new Set(state.cases.map(item=>String(item._id)));state.arrivingIds=options.arrive&&previousIds.size?new Set(data.cases.map(item=>String(item._id)).filter(id=>!previousIds.has(id))):new Set();state.cases=data.cases;state.pages=data.pagination.pages;state.total=data.pagination.total;state.syncedAt=data.serverTime||null;state.casesKey=cacheKey;saveCasesCache(cacheKey);if(printingCustomers){const previousCustomerId=state.customerId;state.customers=printingCustomers;renderCustomerOptions();if(previousCustomerId&&!state.customerId){state.page=1;return loadAllNow({live})}}renderCases();state.arrivingIds=new Set();if(summary)renderSummary(summary);if($('taskFinderInput').value.trim())queueTaskFinder();$('lastSync').textContent='Updated '+new Date().toLocaleTimeString('en-GB',{timeZone:'Africa/Casablanca',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})}catch(error){if(requestId!==casesRequestId)return;if(/token|authorization|sign in/i.test(error.message))return signOut(error.message);show('workspaceError',error.message);$('lastSync').textContent='Sync paused'}finally{if(requestId===casesRequestId)$('refresh').disabled=false}}
     function queueCaseSearch(){clearTimeout(caseSearchTimer);++casesRequestId;caseSearchTimer=setTimeout(()=>{state.page=1;state.plateFilter='';state.tileCases=null;loadAll({live:true})},300)}
     function renderSummary(s){$('sMine').textContent=s.mine;$('menuTaskCount').textContent=s.mine>99?'99+':String(s.mine||0);$('menuTaskCount').hidden=!Number(s.mine);$('sAvailable').textContent=s.available;$('sUrgent').textContent=s.urgent;$('sDue').textContent=s.late;$('sDone').textContent=s.completed;$('mCustomer').textContent=s.customerService;$('mBoss').textContent=s.boss;$('mWax').textContent=s.wax;$('mResin').textContent=s.resin;$('mQuality').textContent=s.quality;$('mPacking').textContent=s.packing;if(isManager()&&state.portalView==='dashboard')loadBossDashboard()}
     function sortCases(items){if(state.status==='completed'&&state.scope==='mine')return items.slice().sort((a,b)=>new Date(b.myDoneAt||0)-new Date(a.myDoneAt||0));const rank={urgent:3,normal:2,low:1};return items.slice().sort((a,b)=>{const priority=(rank[b.priority]||0)-(rank[a.priority]||0);if(priority)return priority;const kind=(b.taskKind==='order'?1:0)-(a.taskKind==='order'?1:0);if(kind)return kind;const aDue=explicitDeadline(a)?.getTime()||Number.MAX_SAFE_INTEGER;const bDue=explicitDeadline(b)?.getTime()||Number.MAX_SAFE_INTEGER;if(aDue!==bDue)return aDue-bDue;return new Date(a.createdAt)-new Date(b.createdAt)})}
