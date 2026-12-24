@@ -144,6 +144,11 @@ const notifyFailedPrint = async (app, workflowCase, note = '') => {
   });
 };
 
+// The late notice goes out within minutes of the deadline. A task late for
+// longer already had it, so once that old notice is cleaned up (see
+// notificationCleanup.js) it must not be sent a second time.
+const LATE_NOTICE_WINDOW_MINUTES = 7 * 24 * 60;
+
 let deadlineInterval = null;
 const checkWorkflowDeadlines = async app => {
   const now = new Date();
@@ -167,7 +172,7 @@ const checkWorkflowDeadlines = async app => {
         data: { ...taskData(workflowCase), deadlineAt: deadline.toISOString(), remainingMinutes },
         dedupeKey: `deadline-soon:${workflowCase._id}:${stageKey}`
       });
-    } else if (remainingMinutes <= 0) {
+    } else if (remainingMinutes <= 0 && remainingMinutes >= -LATE_NOTICE_WINDOW_MINUTES) {
       await notifyUser(app, {
         userId: workflowCase.assignedTo,
         title: 'Task is late',

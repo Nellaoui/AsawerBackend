@@ -20,6 +20,7 @@ const { startInactivityNotifier } = require('./utils/customerPhoneService');
 const { startStepTimeTracker } = require('./utils/stepTimes');
 const { startBackupScheduler } = require('./utils/backupService');
 const { startArchivePurge } = require('./utils/archivePurge');
+const { startNotificationCleanup } = require('./utils/notificationCleanup');
 const { installErrorMonitoring, monitorExpressError } = require('./utils/errorMonitor');
 const { corsDelegate, safetyHeaders } = require('./utils/httpSecurity');
 const { ensureDefaultMachines } = require('./utils/machineRegistry');
@@ -75,6 +76,7 @@ db.once('open', () => {
   startInactivityNotifier(app);
   startBackupScheduler();
   startArchivePurge();
+  startNotificationCleanup();
   require('./routes/orders').startMissingTaskSweep(app);
 });
 
