@@ -149,9 +149,26 @@ const notifyFailedPrint = async (app, workflowCase, note = '') => {
 // notificationCleanup.js) it must not be sent a second time.
 const LATE_NOTICE_WINDOW_MINUTES = 7 * 24 * 60;
 
+// Notices already handled (saved, or not meant for that person), so a waiting
+// task is not looked up again every 5 minutes. Forgotten every hour, so someone
+// whose account is switched back on still gets theirs.
+const FORGET_NOTICES_MS = 60 * 60 * 1000;
+let sentNotices = new Set();
+let noticesForgottenAt = 0;
+const notifyOnce = async (app, notice, seen) => {
+  const key = `${notice.userId}:${notice.dedupeKey}`;
+  if (!sentNotices.has(key)) await notifyUser(app, notice);
+  seen.add(key);
+};
+
 let deadlineInterval = null;
 const checkWorkflowDeadlines = async app => {
   const now = new Date();
+  const seen = new Set();
+  if (now.getTime() - noticesForgottenAt >= FORGET_NOTICES_MS) {
+    sentNotices = new Set();
+    noticesForgottenAt = now.getTime();
+  }
   const cases = await WorkflowCase.find({
     ...visibleTaskFilter(),
     assignedTo: { $ne: null },
@@ -164,25 +181,26 @@ const checkWorkflowDeadlines = async app => {
     const remainingMinutes = Math.round((deadline.getTime() - now.getTime()) / 60000);
     const stageKey = workflowCase.stageQueuedAt ? new Date(workflowCase.stageQueuedAt).getTime() : new Date(workflowCase.createdAt).getTime();
     if (remainingMinutes > 0 && remainingMinutes <= 30) {
-      await notifyUser(app, {
+      await notifyOnce(app, {
         userId: workflowCase.assignedTo,
         title: 'Task deadline approaching',
         body: `${workflowCase.requestedName} is due in ${remainingMinutes} minute(s).`,
         type: 'deadline_soon',
         data: { ...taskData(workflowCase), deadlineAt: deadline.toISOString(), remainingMinutes },
         dedupeKey: `deadline-soon:${workflowCase._id}:${stageKey}`
-      });
+      }, seen);
     } else if (remainingMinutes <= 0 && remainingMinutes >= -LATE_NOTICE_WINDOW_MINUTES) {
-      await notifyUser(app, {
+      await notifyOnce(app, {
         userId: workflowCase.assignedTo,
         title: 'Task is late',
         body: `${workflowCase.requestedName} passed its deadline.`,
         type: 'task_overdue',
         data: { ...taskData(workflowCase), deadlineAt: deadline.toISOString(), lateMinutes: Math.abs(remainingMinutes) },
         dedupeKey: `task-overdue:${workflowCase._id}:${stageKey}`
-      });
+      }, seen);
     }
   }
+  sentNotices = seen;
 };
 
 const startWorkflowDeadlineNotifier = app => {

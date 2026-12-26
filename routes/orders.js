@@ -1259,7 +1259,13 @@ router.get('/:id/trail', operationsAuth, async (req, res) => {
 
 // Safety net: a confirmed order must never sit without its work. Every few
 // minutes, confirmed open orders whose lines have no stock/printing task get them.
+// Reading every open order is about 2 MB, so that happens every 6 hours; the
+// runs in between read the orders confirmed in the last day and those that failed.
 const MISSING_TASK_SWEEP_MS = 5 * 60 * 1000;
+const FULL_SWEEP_MS = 6 * 60 * 60 * 1000;
+const RECENT_SWEEP_MS = 24 * 60 * 60 * 1000;
+const sweepRetryIds = new Set();
+let lastFullSweepAt = 0;
 const sweepMissingTasks = async (app) => {
   const { TASK_VISIBILITY_CUTOFF } = require('../utils/workflowVisibility');
   const BATCH = 200;
@@ -1270,6 +1276,9 @@ const sweepMissingTasks = async (app) => {
     status: { $in: ['confirmed', 'picking'] },
     operationsArchivedAt: null
   };
+  const startedAt = Date.now();
+  const full = startedAt - lastFullSweepAt >= FULL_SWEEP_MS;
+  if (!full) base.$or = [{ validatedAt: { $gt: new Date(startedAt - RECENT_SWEEP_MS) } }, { _id: { $in: [...sweepRetryIds] } }];
   let created = 0;
   let checked = 0;
   let lastId = null;
@@ -1289,7 +1298,11 @@ const sweepMissingTasks = async (app) => {
     for (const order of orders) {
       const complete = order.items.every(item => (Number(item.stockQuantity || 0) <= 0 || taskKeys.has(`${order._id}:${item._id}:stock_pick`))
         && (Number(item.printQuantity || 0) <= 0 || taskKeys.has(`${order._id}:${item._id}:print_required`)));
-      if (complete) continue;
+      if (complete) {
+        sweepRetryIds.delete(String(order._id));
+        continue;
+      }
+      sweepRetryIds.add(String(order._id));
       try {
         const result = await repairMissingTasks(order._id, order.validatedBy || 'system', app);
         created += result.created;
@@ -1300,6 +1313,7 @@ const sweepMissingTasks = async (app) => {
     }
     if (orders.length < BATCH) break;
   }
+  if (full) lastFullSweepAt = startedAt;
   console.log(`🔧 Missing-task check: ${checked} confirmed order(s) looked at, ${created} task(s) created`);
   return created;
 };

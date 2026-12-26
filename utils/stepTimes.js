@@ -140,20 +140,39 @@ const groupSamples = (samples, since = 0) => {
   }));
 };
 
+// The full read is about 3 MB. It is done once after a start; afterwards only the
+// cases changed since the last refresh are read, because Atlas slows the whole
+// database down when too much data leaves it in a week.
+const REFRESH_OVERLAP_MS = 60 * 1000;
+let samplesByCase = new Map();
+let refreshedAt = null;
+
 const refreshStepTimes = async () => {
   const WorkflowCase = require('../models/WorkflowCase');
   const { visibleTaskFilter } = require('./workflowVisibility');
-  const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
-  const cases = await WorkflowCase.find({
-    ...visibleTaskFilter(),
-    status: { $ne: 'cancelled' },
-    'history.createdAt': { $gte: since }
-  })
+  const startedAt = Date.now();
+  const since = new Date(startedAt - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
+  const cases = await WorkflowCase.find(refreshedAt
+    ? { ...visibleTaskFilter(), updatedAt: { $gt: new Date(refreshedAt - REFRESH_OVERLAP_MS) } }
+    : { ...visibleTaskFilter(), status: { $ne: 'cancelled' }, 'history.createdAt': { $gte: since } })
     .sort({ updatedAt: -1 })
     .limit(MAX_CASES)
-    .select('productId productionMethod history.action history.fromStatus history.queueMinutes history.workMinutes history.createdAt')
+    .select('status productId productionMethod history.action history.fromStatus history.queueMinutes history.workMinutes history.createdAt')
     .lean();
-  return setStepSamples(groupSamples(cases.flatMap(stepSamplesFromCase), since.getTime()));
+  // A full answer may have left out older changes, so it replaces everything known.
+  if (cases.length >= MAX_CASES) samplesByCase = new Map();
+  // Oldest first, so the Map always ends with the most recently changed case.
+  for (const item of cases.reverse()) {
+    const id = String(item._id);
+    samplesByCase.delete(id);
+    if (item.status !== 'cancelled') samplesByCase.set(id, stepSamplesFromCase(item));
+  }
+  for (const id of samplesByCase.keys()) {
+    if (samplesByCase.size <= MAX_CASES) break;
+    samplesByCase.delete(id);
+  }
+  refreshedAt = startedAt;
+  return setStepSamples(groupSamples([...samplesByCase.values()].flat(), since.getTime()));
 };
 
 const startStepTimeTracker = () => {
