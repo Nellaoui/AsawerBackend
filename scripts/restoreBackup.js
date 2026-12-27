@@ -1,13 +1,8 @@
 require('dotenv').config();
-const fs = require('fs/promises');
 const path = require('path');
-const zlib = require('zlib');
-const { promisify } = require('util');
 const mongoose = require('mongoose');
-const { EJSON } = require('bson');
 const { createDatabaseBackup } = require('../utils/backupService');
-
-const gunzip = promisify(zlib.gunzip);
+const { restoreBackupFile } = require('../utils/restoreService');
 
 async function main() {
   const backupPath = process.argv[2] ? path.resolve(process.argv[2]) : '';
@@ -15,26 +10,19 @@ async function main() {
   if (!backupPath || !confirmed) {
     throw new Error('Usage: node scripts/restoreBackup.js <backup.json.gz> --confirm-restore');
   }
-  const snapshot = EJSON.parse((await gunzip(await fs.readFile(backupPath))).toString('utf8'));
-  if (snapshot.format !== 'asawer-mongodb-backup-v1' || !Array.isArray(snapshot.collections)) {
-    throw new Error('Unsupported or invalid backup file');
+  // No automatic indexes here: they would compete with the restore for the same collections.
+  await mongoose.connect(process.env.MONGODB_URI, { autoIndex: false, autoCreate: false });
+  const { db } = mongoose.connection;
+  const names = (await db.listCollections({}, { nameOnly: true }).toArray()).map(item => item.name);
+  let hasData = false;
+  for (const name of names) hasData = hasData || Boolean(await db.collection(name).findOne({}, { projection: { _id: 1 } }));
+  // A new, empty database has nothing to save first.
+  if (hasData) {
+    const safetyBackup = await createDatabaseBackup({ reason: 'before_restore', protectedFile: backupPath });
+    console.log(`Safety backup created: ${safetyBackup.fileName}`);
   }
-  await mongoose.connect(process.env.MONGODB_URI);
-  const safetyBackup = await createDatabaseBackup({ reason: 'before_restore' });
-  console.log(`Safety backup created: ${safetyBackup.fileName}`);
-  const session = await mongoose.startSession();
-  try {
-    await session.withTransaction(async () => {
-      for (const collection of snapshot.collections) {
-        if (!collection?.name || !Array.isArray(collection.documents) || collection.name.startsWith('system.')) continue;
-        const target = mongoose.connection.db.collection(collection.name);
-        await target.deleteMany({}, { session });
-        if (collection.documents.length) await target.insertMany(collection.documents, { ordered: true, session });
-      }
-    });
-  } finally {
-    await session.endSession();
-  }
+  const counts = await restoreBackupFile(db, backupPath);
+  for (const [name, count] of Object.entries(counts)) console.log(`${name}: ${count}`);
   console.log(`Restore completed from ${path.basename(backupPath)}`);
   await mongoose.disconnect();
 }

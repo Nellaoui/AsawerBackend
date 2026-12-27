@@ -372,7 +372,7 @@
   <script>
     const embedded = new URLSearchParams(location.search).get('embedded') === '1';
     if (embedded) document.body.classList.add('embedded');
-    const API = location.hostname === 'localhost' || location.hostname === '127.0.0.1' ? 'http://localhost:5000/api' : 'https://asawerbackend.onrender.com/api';
+    const API = location.origin + '/api'; // served by the API itself
     const state = { token: localStorage.getItem('authToken') || '', user: null, products: [], page: 1, pages: 1, total: 0, selected: null, picked: new Set() };
     const noticeTimers = {};
     const $ = id => document.getElementById(id);

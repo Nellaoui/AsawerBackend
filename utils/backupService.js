@@ -8,6 +8,7 @@ const mongoose = require('mongoose');
 const { EJSON } = require('bson');
 const BackupRun = require('../models/BackupRun');
 const AuditLog = require('../models/AuditLog');
+const { backupsToKeep } = require('./backupRetention');
 const { offsiteConfigured, uploadBackup } = require('./offsiteBackup');
 
 const BACKUP_FORMAT = 'asawer-mongodb-backup-v1';
@@ -64,7 +65,22 @@ const saveOffsite = async run => {
   await run.save();
 };
 
-const createDatabaseBackup = async ({ reason = 'scheduled', actorId = null } = {}) => {
+// Clears old files, and unfinished ones a crash left behind more than a day ago.
+// `protectedFile` is never cleared: it is the backup being restored.
+const removeOldFiles = async (directory, protectedFile = '') => {
+  const names = (await fs.promises.readdir(directory)).filter(name => /^asawer-.+\.json\.gz(\.tmp)?$/.test(name));
+  const keep = backupsToKeep(names.filter(name => name.endsWith('.gz')));
+  for (const name of names) {
+    const file = path.join(directory, name);
+    if (protectedFile && path.resolve(file) === path.resolve(protectedFile)) continue;
+    const old = name.endsWith('.tmp')
+      ? Date.now() - (await fs.promises.stat(file)).mtimeMs > 24 * 60 * 60 * 1000
+      : !keep.has(name);
+    if (old) await fs.promises.rm(file, { force: true });
+  }
+};
+
+const createDatabaseBackup = async ({ reason = 'scheduled', actorId = null, protectedFile = '' } = {}) => {
   if (mongoose.connection.readyState !== 1) throw new Error('Database is not connected');
   const startedAt = new Date();
   const run = await BackupRun.create({ status: 'running', startedAt, reason });
@@ -100,6 +116,7 @@ const createDatabaseBackup = async ({ reason = 'scheduled', actorId = null } = {
     run.completedAt = completedAt;
     await run.save();
     await saveOffsite(run);
+    await removeOldFiles(directory, protectedFile).catch(error => console.error('Could not remove old backup files:', error));
     await AuditLog.create({
       category: 'backup', action: 'database_backup_completed', actorId,
       entityType: 'backup', entityId: String(run._id),
@@ -143,4 +160,4 @@ const startBackupScheduler = () => {
   backupTimer.unref?.();
 };
 
-module.exports = { backupDirectory, createDatabaseBackup, scheduledBackupIsDue, startBackupScheduler };
+module.exports = { backupDirectory, createDatabaseBackup, removeOldFiles, scheduledBackupIsDue, startBackupScheduler };

@@ -77,19 +77,21 @@ describe('the second backup copy', () => {
     expect(fs.readdirSync(directory)).toEqual(['a']);
   });
 
-  test('keeps the last 7 and clears an interrupted one only when it is old', async () => {
+  test('keeps the last 24 and clears an interrupted one only when it is old', async () => {
     const source = path.join(directory, 'a');
     fs.writeFileSync(source, 'x');
     cloudinary.files.set('asawer-backups/asawer-0/part-0000', Buffer.from('x'));
     cloudinary.files.set('unrelated/manifest', Buffer.from('x'));
-    for (let i = 1; i <= 9; i += 1) await uploadBackup(source, `asawer-${i}`, cloudinary);
-    expect(await listOffsiteBackups(cloudinary)).toEqual([9, 8, 7, 6, 5, 4, 3].map(i => `asawer-${i}`));
+    const copy = (hour: number) => `asawer-2026-12-0${1 + Math.floor(hour / 24)}T${String(hour % 24).padStart(2, '0')}-00`;
+    for (let hour = 0; hour < 30; hour += 1) await uploadBackup(source, copy(hour), cloudinary);
+    // The last 24 hours. The first day keeps its newest copy, which is among them.
+    expect(await listOffsiteBackups(cloudinary)).toEqual(Array.from({ length: 24 }, (_, i) => copy(29 - i)));
     expect(cloudinary.files.has('unrelated/manifest')).toBe(true);
     expect(cloudinary.files.has('asawer-backups/asawer-0/part-0000')).toBe(false);
 
-    cloudinary.files.set('asawer-backups/asawer-91/part-0000', Buffer.from('x'));
-    await uploadBackup(source, 'asawer-92', cloudinary);
-    expect(cloudinary.files.has('asawer-backups/asawer-91/part-0000')).toBe(true);
+    cloudinary.files.set('asawer-backups/asawer-2026-12-03T01/part-0000', Buffer.from('x'));
+    await uploadBackup(source, 'asawer-2026-12-03T02', cloudinary);
+    expect(cloudinary.files.has('asawer-backups/asawer-2026-12-03T01/part-0000')).toBe(true);
   });
 
   test('is off without a key', () => {

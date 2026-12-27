@@ -411,10 +411,10 @@
     <div class="modal-foot"><button id="zoomOutImage" class="button secondary" type="button" aria-label="Zoom out">−</button><span id="imageZoomLevel">100%</span><button id="zoomInImage" class="button secondary" type="button" aria-label="Zoom in">+</button><button id="resetImageZoom" class="button secondary" type="button">Fit image</button></div>
   </dialog>
 
-  <script src="https://asawerbackend.onrender.com/socket.io/socket.io.js" crossorigin="anonymous"></script>
+  <script src="/socket.io/socket.io.js"></script>
   <script src="working-time.js"></script>
   <script>
-    const API=(location.hostname==='localhost'||location.hostname==='127.0.0.1')?'http://localhost:5000/api':'https://asawerbackend.onrender.com/api';
+    const API=location.origin+'/api'; // the portal is served by the API itself
     const SOCKET_ORIGIN=API.replace(/\/api$/,'');
     if(location.origin!==SOCKET_ORIGIN)location.replace(SOCKET_ORIGIN+'/admin/workflow'+location.hash);
     const state={overviewRange:'today',stepTimes:{},printView:'queue',printPicked:new Set(),openCards:new Set(),validatePicked:new Set(),printOrderPicked:new Set(),packPicked:new Set(),arrivingIds:new Set(),token:localStorage.getItem('authToken')||'',user:null,cases:[],selected:null,scope:'mine',taskKind:'order',status:'',stage:'',archived:false,customerId:'',customerOverview:null,page:1,pages:1,total:0,catalogs:[],users:[],customers:[],machines:[],plates:[],printFilter:'all',plateFilter:'',analytics:null,notifications:[],portalView:'tasks',bossOrderPage:1,bossOrderPages:1};

@@ -5,10 +5,10 @@ const crypto = require('crypto');
 const fs = require('fs');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
+const { backupsToKeep } = require('./backupRetention');
 
 const FOLDER = 'asawer-backups';
 const PART_BYTES = 8 * 1024 * 1024; // stays under Cloudinary's raw file limits
-const KEEP_COPIES = 7;
 const MAGIC = Buffer.from('ASWB1');
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
@@ -57,12 +57,14 @@ const listAllCopies = async cloudinary => {
 const listOffsiteBackups = async cloudinary =>
   (await listAllCopies(cloudinary)).filter(copy => copy.complete).map(copy => copy.name);
 
-// Keeps the newest complete copies. An interrupted one goes once two complete
+// Keeps the complete copies chosen in backupRetention.js. An interrupted one goes once two complete
 // copies are newer, so an upload still in progress is never touched.
 const removeOldCopies = async cloudinary => {
+  const copies = await listAllCopies(cloudinary);
+  const keep = backupsToKeep(copies.filter(copy => copy.complete).map(copy => copy.name));
   let newerComplete = 0;
-  for (const { name, complete } of await listAllCopies(cloudinary)) {
-    if (newerComplete >= (complete ? KEEP_COPIES : 2)) {
+  for (const { name, complete } of copies) {
+    if (complete ? !keep.has(name) : newerComplete >= 2) {
       await cloudinary.api.delete_resources_by_prefix(`${FOLDER}/${name}/`, rawOptions);
     }
     if (complete) newerComplete += 1;

@@ -7,6 +7,13 @@ const http = require('http');
 const { Server } = require('socket.io');
 const dns = require('dns');
 require('dotenv').config();
+// The old address only passes everything on to the new server (see proxy.js).
+if (process.env.PROXY_TO) {
+  require('./proxy').createProxy(process.env.PROXY_TO).listen(process.env.PORT || 5000, '0.0.0.0', () => {
+    console.log(`Passing every request on to ${process.env.PROXY_TO}`);
+  });
+  return;
+}
 if (!process.env.JWT_SECRET || !process.env.JWT_SECRET.trim()) {
   throw new Error('JWT_SECRET must be configured before starting the API');
 }
